@@ -4,6 +4,48 @@ import { sendToNative } from "./messages";
 import "./app.css";
 
 const appId = import.meta.env.VITE_FACEIO_APP_ID;
+const faceioScriptUrl = "https://cdn.faceio.net/fio.js";
+
+function waitForFaceioWidget() {
+  // On a subsequent mount, fio.js may already be loaded and fiojs already has
+  // its internal instance. In that case a `load` event will not fire again.
+  if (typeof window.faceIO === "function") {
+    return Promise.resolve();
+  }
+
+  const script = Array.from(document.scripts).find(
+    (element) => element.src === faceioScriptUrl,
+  );
+
+  if (!script) {
+    return Promise.reject(new Error("The FaceIO SDK script was not added."));
+  }
+
+  return new Promise((resolve, reject) => {
+    const timeout = window.setTimeout(() => {
+      reject(new Error("The FaceIO SDK did not finish loading."));
+    }, 15_000);
+
+    const finish = (callback) => {
+      window.clearTimeout(timeout);
+      callback();
+    };
+
+    // fiojs registers its own load listener when it creates this script. This
+    // listener runs afterwards, so the wrapper's internal SDK instance exists
+    // before we let the user start authentication.
+    script.addEventListener(
+      "load",
+      () => finish(() => window.requestAnimationFrame(resolve)),
+      { once: true },
+    );
+    script.addEventListener(
+      "error",
+      () => finish(() => reject(new Error("The FaceIO SDK failed to load."))),
+      { once: true },
+    );
+  });
+}
 
 function errorMessage(errorCode, faceio) {
   const codes = faceio.fetchAllErrorCodes();
@@ -70,27 +112,39 @@ export default function App() {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    let isCurrent = true;
+
     if (!appId) {
       setError("FaceIO is not configured for this environment.");
       setPhase("failed");
       return;
     }
 
-    try {
-      // Same initialization pattern as our working enrollment app.
-      faceioRef.current = new faceIO(appId);
+    async function initialize() {
+      try {
+        // fiojs injects fio.js asynchronously. Do not expose the start button
+        // until its internal SDK instance is ready to receive authenticate().
+        faceioRef.current = new faceIO(appId);
+        await waitForFaceioWidget();
 
-      setPhase("ready");
+        if (isCurrent) {
+          setPhase("ready");
+        }
+      } catch (initializationError) {
+        console.error("[FACEIO] Initialization error:", initializationError);
 
-      sendToNative({
-        type: "FACEIO_AUTHENTICATION_WEB_READY",
-      });
-    } catch (initializationError) {
-      console.error("[FACEIO] Initialization error:", initializationError);
-
-      setError("Face verification could not be initialized.");
-      setPhase("failed");
+        if (isCurrent) {
+          setError("Face verification could not be initialized.");
+          setPhase("failed");
+        }
+      }
     }
+
+    initialize();
+
+    return () => {
+      isCurrent = false;
+    };
   }, []);
 
   async function startAuthentication() {

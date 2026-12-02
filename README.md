@@ -44,7 +44,26 @@ The page sends a result compatible with the existing native handler:
 }
 ```
 
-Your current `useFaceVerification` hook can continue to compare:
+Only those two terminal messages are sent. The native handler should still
+ignore messages that are not one of those result types, rather than treating a
+missing `succeed` field as a failed verification:
+
+```ts
+const result = parseMessage(event);
+
+if (
+  !result ||
+  (result.type !== "FACEIO_AUTHENTICATION_COMPLETED" &&
+    result.type !== "FACEIO_AUTHENTICATION_FAILED") ||
+  typeof result.succeed !== "boolean"
+) {
+  return;
+}
+
+await validateMessage(result);
+```
+
+For a successful result, the native hook can continue to compare:
 
 ```js
 result.data?.payload?.email
